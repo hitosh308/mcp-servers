@@ -68,32 +68,57 @@ function fetchRegistryData(string $url): array
     return $data;
 }
 
+function extractFromNested(array $server, array $keys): mixed
+{
+    foreach ($keys as $key) {
+        if (array_key_exists($key, $server) && $server[$key] !== null && $server[$key] !== '') {
+            return $server[$key];
+        }
+    }
+
+    foreach (['metadata', 'info', 'details'] as $containerKey) {
+        if (isset($server[$containerKey]) && is_array($server[$containerKey])) {
+            foreach ($keys as $key) {
+                if (array_key_exists($key, $server[$containerKey]) && $server[$containerKey][$key] !== null && $server[$containerKey][$key] !== '') {
+                    return $server[$containerKey][$key];
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
 function normalizeTags(array $server): array
 {
-    $candidates = [];
-    foreach (['tags', 'topics', 'categories', 'keywords'] as $key) {
-        if (!empty($server[$key])) {
-            $candidates = $server[$key];
-            break;
-        }
+    $candidates = extractFromNested($server, ['tags', 'topics', 'categories', 'keywords']);
+
+    if ($candidates === null) {
+        return [];
     }
 
     if (is_string($candidates)) {
         $candidates = array_map('trim', explode(',', $candidates));
     }
 
-    $filtered = array_filter(array_map('strval', $candidates), fn($tag) => $tag !== '');
+    $filtered = array_filter(array_map('strval', (array) $candidates), fn($tag) => $tag !== '');
     return array_values(array_unique($filtered));
 }
 
 function detectLanguage(array $server): ?string
 {
-    if (!empty($server['language'])) {
-        return (string) $server['language'];
+    $language = extractFromNested($server, ['language']);
+    if (!empty($language)) {
+        return (string) $language;
     }
 
-    if (!empty($server['languages']) && is_array($server['languages'])) {
-        return (string) ($server['languages'][0] ?? null);
+    $languages = extractFromNested($server, ['languages']);
+    if (is_array($languages) && !empty($languages)) {
+        $first = $languages[0];
+        if (is_array($first) && isset($first['name'])) {
+            return (string) $first['name'];
+        }
+        return (string) $first;
     }
 
     return null;
@@ -101,17 +126,19 @@ function detectLanguage(array $server): ?string
 
 function detectHomepage(array $server): ?string
 {
-    foreach (['homepage', 'website', 'url', 'link'] as $key) {
-        if (!empty($server[$key])) {
-            return (string) $server[$key];
-        }
+    $links = extractFromNested($server, ['links']);
+    if (!is_array($links)) {
+        $links = [];
     }
 
-    if (!empty($server['links']) && is_array($server['links'])) {
-        foreach (['homepage', 'site'] as $preferredKey) {
-            if (!empty($server['links'][$preferredKey])) {
-                return (string) $server['links'][$preferredKey];
-            }
+    foreach (['homepage', 'website', 'url', 'link', 'site'] as $key) {
+        $value = extractFromNested($server, [$key]);
+        if (!empty($value) && filter_var($value, FILTER_VALIDATE_URL)) {
+            return (string) $value;
+        }
+
+        if (!empty($links[$key]) && filter_var($links[$key], FILTER_VALIDATE_URL)) {
+            return (string) $links[$key];
         }
     }
 
@@ -120,17 +147,39 @@ function detectHomepage(array $server): ?string
 
 function detectRepository(array $server): ?string
 {
+    $links = extractFromNested($server, ['links']);
+    if (!is_array($links)) {
+        $links = [];
+    }
+
     foreach (['repository', 'source', 'repo', 'github', 'git'] as $key) {
-        if (!empty($server[$key])) {
-            return (string) $server[$key];
+        $value = extractFromNested($server, [$key]);
+        if (!empty($value)) {
+            return (string) $value;
+        }
+
+        if (!empty($links[$key])) {
+            return (string) $links[$key];
         }
     }
 
-    if (!empty($server['links']['repository'])) {
-        return (string) $server['links']['repository'];
+    if (!empty($links['repository'])) {
+        return (string) $links['repository'];
     }
 
     return null;
+}
+
+function detectName(array $server): string
+{
+    $name = extractFromNested($server, ['name', 'title', 'display_name', 'displayName']);
+    return $name ? (string) $name : ((string) ($server['id'] ?? '名称未設定'));
+}
+
+function detectDescription(array $server): string
+{
+    $description = extractFromNested($server, ['description', 'summary', 'details']);
+    return $description ? (string) $description : '説明が登録されていません。';
 }
 
 function getFallbackServers(): array
@@ -276,14 +325,14 @@ function renderTags(array $tags): string
         <section class="grid" id="server-grid">
             <?php foreach ($servers as $server): ?>
                 <?php
-                $name = $server['name'] ?? $server['id'] ?? '名称未設定';
-                $description = $server['description'] ?? '説明が登録されていません。';
+                $name = detectName($server);
+                $description = detectDescription($server);
                 $language = detectLanguage($server) ?? '不明';
                 $homepage = detectHomepage($server);
                 $repo = detectRepository($server);
                 $tags = normalizeTags($server);
-                $maintainer = $server['maintainer'] ?? $server['author'] ?? $server['owner'] ?? $server['publisher'] ?? null;
-                $license = $server['license'] ?? null;
+                $maintainer = extractFromNested($server, ['maintainer', 'author', 'owner', 'publisher', 'developer']);
+                $license = extractFromNested($server, ['license']);
                 $keywords = strtolower($name . ' ' . $description . ' ' . implode(' ', $tags) . ' ' . $language);
                 $tagString = implode(',', $tags);
                 ?>
